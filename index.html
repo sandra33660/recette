@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Mes Recettes</title>
+  <meta name="theme-color" content="#c45c34" />
+  <meta name="description" content="Mon livre de recettes, enrichi par l'IA de mon choix." />
+  <!-- iPhone : installation sur l'écran d'accueil -->
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="Recettes" />
+  <link rel="apple-touch-icon" href="icons/icon-180.png" />
+  <link rel="icon" type="image/png" href="icons/icon-192.png" />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar" id="topbar"></header>
+  <main id="view" class="view"></main>
+  <nav class="tabbar" id="tabbar">
+    <a href="#/" data-tab="recettes"><span class="ico">📖</span><span>Recettes</span></a>
+    <a href="#/ia" data-tab="ia"><span class="ico">✨</span><span>Créer avec l'IA</span></a>
+    <a href="#/courses" data-tab="courses"><span class="ico">🛒</span><span>Courses</span></a>
+    <a href="#/reglages" data-tab="reglages"><span class="ico">⚙️</span><span>Réglages</span></a>
+  </nav>
+  <div id="modal-root"></div>
+  <div id="toast" class="toast" role="status"></div>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,50 @@
+// Quelques recettes d'exemple au premier lancement (supprimables).
+export const SEED = [
+  {
+    title: "Crêpes de la Chandeleur",
+    emoji: "🥞",
+    description: "Des crêpes fines et moelleuses, la recette de base inratable.",
+    servings: 4, prepTime: 10, cookTime: 30, difficulty: "facile", category: "Dessert",
+    tags: ["végétarien", "classique", "goûter"],
+    ingredients: ["250 g farine", "4 oeufs", "50 cl lait", "1 pincée de sel", "2 c. à soupe sucre", "50 g beurre (fondu)", "1 c. à soupe rhum (facultatif)"],
+    steps: [
+      "Verse la farine dans un saladier, creuse un puits et ajoute les oeufs, le sel et le sucre.",
+      "Mélange en ajoutant le lait petit à petit pour éviter les grumeaux.",
+      "Incorpore le beurre fondu et le rhum. Laisse reposer la pâte 1 h si possible.",
+      "Fais chauffer une poêle légèrement beurrée, verse une petite louche de pâte et étale-la.",
+      "Cuis environ 1 min de chaque côté jusqu'à ce que la crêpe soit dorée.",
+    ],
+    notes: "La pâte se garde 24 h au frigo.",
+    favorite: true,
+  },
+  {
+    title: "Ratatouille provençale",
+    emoji: "🍆",
+    description: "Le plat du soleil, encore meilleur réchauffé le lendemain.",
+    servings: 6, prepTime: 30, cookTime: 60, difficulty: "facile", category: "Plat",
+    tags: ["végétarien", "vegan", "été", "sans gluten"],
+    ingredients: ["2 aubergines", "3 courgettes", "2 poivrons (rouge et jaune)", "4 tomates", "2 oignons", "3 gousses d'ail", "4 c. à soupe huile d'olive", "1 brin de thym", "1 feuille de laurier", "sel et poivre"],
+    steps: [
+      "Coupe tous les légumes en dés d'environ 2 cm.",
+      "Fais revenir les oignons dans l'huile d'olive 5 min, puis ajoute les poivrons pendant 10 min.",
+      "Ajoute les aubergines et les courgettes, laisse dorer 10 min en remuant.",
+      "Ajoute les tomates, l'ail écrasé, le thym et le laurier. Sale et poivre.",
+      "Couvre et laisse mijoter 40 min à feu doux en remuant de temps en temps.",
+    ],
+    notes: "Se congèle très bien.",
+  },
+  {
+    title: "Pâtes crémeuses citron & parmesan",
+    emoji: "🍋",
+    description: "Un dîner express de 15 minutes avec ce qu'on a dans le placard.",
+    servings: 2, prepTime: 5, cookTime: 10, difficulty: "facile", category: "Plat",
+    tags: ["rapide", "végétarien"],
+    ingredients: ["200 g spaghetti", "1 citron (bio, zeste et jus)", "60 g parmesan (râpé)", "30 g beurre", "poivre noir", "1 poignée de basilic"],
+    steps: [
+      "Fais cuire les pâtes dans une grande casserole d'eau salée. Garde un verre d'eau de cuisson.",
+      "Dans la casserole chaude, fais fondre le beurre avec le zeste de citron.",
+      "Ajoute les pâtes égouttées, le parmesan, le jus de citron et un peu d'eau de cuisson.",
+      "Mélange vivement jusqu'à obtenir une sauce crémeuse. Poivre et ajoute le basilic.",
+    ],
+  },
+];
