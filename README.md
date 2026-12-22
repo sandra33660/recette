@@ -19,7 +19,7 @@ Mon livre de recettes **dynamique**, installable sur Android (Samsung…) et iPh
 - **Enrichir une fiche** : astuces de chef, variantes, accords vins, estimation nutritionnelle, substitutions, conservation, cuisiner avec des enfants, question libre. Les réponses sont gardées dans la fiche.
 - **Créer une version** : végétarienne, vegan, sans gluten, sans lactose, plus légère, express, festive… ou ce que tu veux.
 - **Compléter / corriger** une fiche.
-- **Menu de la semaine** à partir de tes recettes.
+- **Menu de la semaine** à partir de tes recettes : idées libres ou menu sauvegardable, avec contrôle et validation avant ajout.
 
 ### 🤖 Quelle IA ?
 

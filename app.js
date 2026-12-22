@@ -5,12 +5,12 @@ import {
 } from "./util.js";
 import {
   askAI, setManualHandler, aiSettings, saveAiSettings, aiLabel, PROVIDERS, PRESETS, DEFAULTS,
-  RECIPE_ACTIONS, TEXT_ACTIONS, textAction, planAction, parseRecipeReply, RECIPE_FORMAT,
+  RECIPE_ACTIONS, TEXT_ACTIONS, textAction, planAction, planStructuredAction, parseRecipeReply, RECIPE_FORMAT,
 } from "./ai.js";
 import { SEED } from "./seed.js";
 import { ARTEFACT } from "./artefact.js";
 import { validateRecipe, createBackup, prepareRestore, aggregateShopping, shoppingItem, pantryMatches,
-  localDate, inDays, planShopping, durationMinutes, normalizeCooking } from "./domain.js";
+  localDate, inDays, planShopping, durationMinutes, normalizeCooking, validatePlanReply } from "./domain.js";
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -557,6 +557,7 @@ async function shareRecipe(r, servings) {
 /* ------------------------------------------------------------------ */
 
 async function cookMode(r, servings) {
+  warmAudio();
   if (state.cooking && state.cooking.recipeId !== r.id && !(await confirmBox("Une autre recette est en cours. Commencer celle-ci et remplacer la session ?"))) return;
   const session = normalizeCooking(state.cooking?.recipeId === r.id ? state.cooking : { servings }, r);
   let i = session.index, wake = null, closed = false;
@@ -607,6 +608,7 @@ async function cookMode(r, servings) {
     $("#next", el) && ($("#next", el).onclick = () => { i++; save(); draw(); });
     $("#end", el) && ($("#end", el).onclick = () => close(true));
     $("#timer", el) && ($("#timer", el).onclick = () => {
+      warmAudio();
       timers.push({ end: Date.now() + timerMin * 60000, label: `É${i}`, rang: false });
       save(); drawTimers(); toast(`Minuteur lancé : ${minutes(timerMin)}`);
     });
@@ -641,17 +643,25 @@ async function cookMode(r, servings) {
   draw(); tickTimers();
 }
 
+let audioContext;
+function warmAudio() {
+  try {
+    audioContext ||= new (window.AudioContext || window.webkitAudioContext)();
+    if (audioContext.state === "suspended") audioContext.resume().catch(() => {});
+  } catch {}
+}
 function beep() {
   try {
-    const ctx = new (window.AudioContext || window.webkitAudioContext)();
-    [0, 0.4, 0.8].forEach((t) => {
+    warmAudio();
+    const ctx = audioContext; if (!ctx || ctx.state !== "running") return;
+    [0, 0.4, 0.8].forEach(t => {
       const o = ctx.createOscillator(), g = ctx.createGain();
       o.frequency.value = 880; o.connect(g); g.connect(ctx.destination);
       g.gain.setValueAtTime(0.3, ctx.currentTime + t);
       g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + t + 0.3);
       o.start(ctx.currentTime + t); o.stop(ctx.currentTime + t + 0.3);
+      o.onended = () => { o.disconnect(); g.disconnect(); };
     });
-    setTimeout(() => ctx.close().catch(() => {}), 1300);
   } catch {}
 }
 
@@ -756,7 +766,7 @@ function renderAI() {
       <h3>🗓️ Menu de la semaine</h3>
       <p class="muted small">L'IA compose un menu à partir de tes recettes.</p>
       <input id="wish" placeholder="Contraintes (facultatif) : rapide le soir, 1 poisson, pas de porc…" />
-      <button class="btn" id="go-plan">Composer le menu</button>
+      <div class="row wrap"><button class="btn" id="go-plan">Composer des idées</button><button class="btn primary" id="plan-save-ai">Créer un menu sauvegardable</button></div>
       <div id="plan"></div>
     </section>
 
@@ -782,6 +792,26 @@ function renderAI() {
       $("#plan").innerHTML = `<div class="prose plan">${md(txt)}</div><button class="btn small" id="cp-plan">📋 Copier</button>`;
       $("#cp-plan").onclick = () => copy(txt);
     }
+  };
+  $("#plan-save-ai").onclick = async () => {
+    if (!state.recipes.length) return toast("Ajoute d’abord des recettes à ton livre.");
+    const first = monday(), dates = Array.from({ length: 7 }, (_, i) => inDays(first, i));
+    const reply = await runTextAction(planStructuredAction(state.recipes, dates, $("#wish").value.trim()));
+    if (!reply) return;
+    try {
+      const proposed = validatePlanReply(extractJson(reply), state.recipes, dates);
+      const accept = await new Promise(resolve => {
+        const m = modal(`<h2>Vérifier le menu proposé</h2><p class="muted small">Les créneaux proposés remplaceront les repas existants à ces dates uniquement après validation.</p>
+          <ul>${proposed.map(slot => `<li><strong>${esc(slot.date)} · ${esc(slot.meal)}</strong> : ${esc(state.recipes.find(r => r.id === slot.recipeId).title)} (${slot.servings} pers.)</li>`).join("")}</ul>
+          <div class="row end"><button class="btn ghost" data-close>Annuler</button><button class="btn primary" id="confirm-menu">Enregistrer le menu</button></div>`, { onClose: () => resolve(false) });
+        $("#confirm-menu", m.el).onclick = () => { resolve(true); m.close(); };
+      });
+      if (!accept) return;
+      const ids = new Set(proposed.map(x => x.id));
+      await setMeta("plan", [...state.plan.filter(x => !ids.has(x.id)), ...proposed]);
+      location.hash = "#/menu"; render();
+      toast("Menu enregistré ✓");
+    } catch (e) { showError(e); }
   };
   $("#file").onchange = (e) => importFile(e.target.files[0]);
 }

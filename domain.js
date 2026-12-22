@@ -101,6 +101,23 @@ export function pantryMatches(recipes, pantry) {
     return { recipe, missing, score: (recipe.ingredients.length - missing.length) / recipe.ingredients.length };
   }).filter(x => x.score > 0).sort((a, b) => b.score - a.score || a.missing.length - b.missing.length || a.recipe.title.localeCompare(b.recipe.title, "fr"));
 }
+// A generated menu only references real recipes and real slots of the chosen week.
+export function validatePlanReply(raw, recipes, dates) {
+  const list = Array.isArray(raw) ? raw : raw?.plan;
+  if (!Array.isArray(list) || !list.length || list.length > dates.length * 2) throw new Error("Menu IA vide ou invalide.");
+  const seen = new Set();
+  return list.map(x => {
+    if (!object(x) || !dates.includes(x.date) || !["midi", "soir"].includes(x.meal)) throw new Error("Créneau du menu IA invalide.");
+    const recipe = recipes.find(r => r.id === x.recipeId);
+    if (!recipe) throw new Error("Le menu IA référence une recette absente de ton livre.");
+    const servings = Number(x.servings);
+    if (!Number.isInteger(servings) || servings < 1 || servings > 100) throw new Error("Portions du menu IA invalides.");
+    const id = x.date + ":" + x.meal;
+    if (seen.has(id)) throw new Error("Le menu IA contient deux repas au même créneau.");
+    seen.add(id);
+    return { id, date: x.date, meal: x.meal, recipeId: recipe.id, servings };
+  });
+}
 export function planShopping(plan, recipes) {
   return plan.flatMap(slot => {
     const r = recipes.find(x => x.id === slot.recipeId);

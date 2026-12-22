@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { parseIngredient, formatQty, ingredientsToEditText, normalizeRecipe, safePhoto, md } from "../util.js";
-import { aggregateShopping, createBackup, prepareRestore, durationMinutes, pantryMatches, planShopping, shoppingItem, validateRecipe, normalizeCooking, inDays } from "../domain.js";
+import { aggregateShopping, createBackup, prepareRestore, durationMinutes, pantryMatches, planShopping, shoppingItem, validateRecipe, normalizeCooking, inDays, validatePlanReply } from "../domain.js";
 import { ARTEFACT } from "../artefact.js";
 const recipe = normalizeRecipe({ id: "soupe", title: "Soupe", servings: 2, ingredients: ["103 g de carottes", "1/3 c. à soupe de sel", "200 ml lait"], steps: ["Cuire 1h50."] });
 const state = () => ({ recipes: [], shopping: [], plan: [], pantry: [], cooking: null });
@@ -78,4 +78,12 @@ test("session cuisine : bornes, contrôles et date de fin absolue", () => {
 test("les 44 anciennes recettes restent valides", () => {
   assert.equal(ARTEFACT.length, 44);
   for (const old of ARTEFACT) assert.doesNotThrow(() => validateRecipe(old), old.title);
+});
+
+test("menu IA : références et créneaux vérifiés avant sauvegarde", () => {
+  const slot = { date: "2026-12-22", meal: "midi", recipeId: recipe.id, servings: 2 };
+  assert.equal(validatePlanReply({ plan: [slot] }, [recipe], ["2026-12-22"])[0].id, "2026-12-22:midi");
+  assert.throws(() => validatePlanReply({ plan: [slot, slot] }, [recipe], ["2026-12-22"]), /deux repas|vide ou invalide/);
+  assert.throws(() => validatePlanReply([{ ...slot, recipeId: "inventee" }], [recipe], ["2026-12-22"]), /absente/);
+  assert.throws(() => validatePlanReply([{ ...slot, date: "2026-12-23" }], [recipe], ["2026-12-22"]), /invalide/);
 });

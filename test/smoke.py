@@ -60,7 +60,8 @@ try:
         # Plan and generated shopping
         page.locator('a[data-tab=menu]').click()
         row=page.locator('.meal-row').first
-        row.locator('.meal-recipe').select_option(label='Test soupe locale')
+        date=row.get_attribute('data-date')
+        rid=row.locator('.meal-recipe').select_option(label='Test soupe locale')[0]
         row=page.locator('.meal-row').first
         expect(row.locator('.meal-servings')).to_have_value('2')
         row.locator('.meal-servings').fill('4')
@@ -94,6 +95,16 @@ try:
         page.get_by_role('button',name='Enregistrer',exact=True).click()
         page.get_by_text('Test IA locale',exact=True).first.wait_for()
         print('IA preview and approval',flush=True)
+        page.locator('a[data-tab=ia]').click()
+        page.locator('#plan-save-ai').click()
+        page.locator('#answer').fill(json.dumps({'plan':[{'date':date,'meal':'soir','recipeId':rid,'servings':3}]}))
+        page.get_by_role('button',name='Valider',exact=True).click()
+        page.get_by_text('Vérifier le menu proposé').wait_for()
+        page.get_by_role('button',name='Enregistrer le menu').click()
+        ai_slot=page.locator('.meal-row[data-date="'+date+'"][data-meal="soir"]')
+        expect(ai_slot.locator('.meal-recipe')).to_have_value(rid)
+        expect(ai_slot.locator('.meal-servings')).to_have_value('3')
+        print('IA menu validated and saved',flush=True)
         # Complete backup from UI.
         page.get_by_role('link',name='Réglages').click()
         with page.expect_download() as dl_info:
