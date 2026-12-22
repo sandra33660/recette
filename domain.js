@@ -49,7 +49,15 @@ const UNITS = {
 };
 export const canonicalName = value => norm(value).replace(/\b([a-z]{3,})s\b/g, "$1");
 const numeric = value => value != null && Number.isFinite(Number(value));
-function ingredientUnit(unit) { return UNITS[norm(unit)] || [norm(unit), 1]; }
+const COUNT_UNITS = Object.fromEntries([
+  ["tasse", "tasses"], ["verre", "verres"], ["pincée", "pincées"], ["gousse", "gousses"], ["tranche", "tranches"], ["botte", "bottes"],
+  ["boîte", "boîtes"], ["sachet", "sachets"], ["brin", "brins"], ["feuille", "feuilles"], ["poignée", "poignées"], ["filet", "filets"],
+  ["noix", "noix"], ["morceau", "morceaux"], ["pot", "pots"],
+].flatMap(([one, many]) => [[norm(one), one], [norm(many), one]]));
+function ingredientUnit(unit) {
+  const name = norm(unit);
+  return UNITS[name] || [COUNT_UNITS[name] || String(unit || "").toLowerCase().trim(), 1];
+}
 export function shoppingItem(ing, factor = 1, recipe = "", recipeId = "") {
   const ingredient = { qty: numeric(ing.qty) ? Number(ing.qty) * factor : null, unit: String(ing.unit || ""), name: String(ing.name || ""), note: String(ing.note || "") };
   return { id: uid(), ingredient, text: ingredientText(ingredient), done: false, recipe, recipeId, at: Date.now() };

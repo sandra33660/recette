@@ -36,6 +36,11 @@ test("courses agrégées sans additionner des unités incompatibles", () => {
   assert.equal(rows.find(r => r.ids.includes(b.id)).ingredient.unit, "kg");
   assert.equal(rows.find(r => r.ids.includes(d.id)).done, true);
 });
+test("courses : fusion des unités au singulier et au pluriel", () => {
+  const rows = aggregateShopping([shoppingItem(parseIngredient("1 gousse ail")), shoppingItem(parseIngredient("2 gousses ail"))]);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].ingredient.qty, 3);
+});
 test("plan : quantités par portions et clés stables (régénération possible)", () => {
   const slot = { id: "2026-12-22:midi", date: "2026-12-22", meal: "midi", recipeId: recipe.id, servings: 4 };
   const list = planShopping([slot], [recipe]);
