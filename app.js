@@ -8,6 +8,7 @@ import {
   RECIPE_ACTIONS, TEXT_ACTIONS, textAction, planAction, parseRecipeReply, RECIPE_FORMAT,
 } from "./ai.js";
 import { SEED } from "./seed.js";
+import { ARTEFACT } from "./artefact.js";
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -35,6 +36,18 @@ async function init() {
     await db.putMany("recipes", seeded);
     state.recipes = seeded;
     saveSettings({ ...settings, seeded: true });
+  }
+  // Une seule fois : ajoute les recettes de l'ancien artefact (sans doublon de titre)
+  const reglages = loadSettings();
+  if (!reglages.artefact1) {
+    const titres = new Set(state.recipes.map((r) => norm(r.title)));
+    const nouvelles = ARTEFACT.filter((r) => !titres.has(norm(r.title))).map((r) => normalizeRecipe(r));
+    if (nouvelles.length) {
+      await db.putMany("recipes", nouvelles);
+      state.recipes.push(...nouvelles);
+    }
+    saveSettings({ ...reglages, artefact1: true });
+    if (nouvelles.length) setTimeout(() => toast(`${nouvelles.length} recettes de ton ancien livre ajoutées ✓`), 600);
   }
   setManualHandler(manualAI);
   window.addEventListener("hashchange", render);
