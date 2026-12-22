@@ -1,12 +1,12 @@
 // Service worker : l'appli fonctionne hors ligne (les appels IA, eux, passent toujours par le réseau).
-const CACHE = "recettes-v3";
+const CACHE = "recettes-v4";
 const FILES = [
   "./", "index.html", "styles.css", "app.js", "db.js", "ai.js", "util.js", "seed.js", "artefact.js",
   "manifest.webmanifest", "icons/icon-180.png", "icons/icon-192.png", "icons/icon-512.png",
 ];
 
 self.addEventListener("install", (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: "reload" })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener("activate", (e) => {
@@ -22,7 +22,8 @@ self.addEventListener("fetch", (e) => {
   if (e.request.method !== "GET" || url.origin !== location.origin) return; // API IA : réseau direct
   // Réseau d'abord (pour recevoir les mises à jour), cache en secours hors ligne.
   e.respondWith(
-    fetch(e.request)
+    // « no-cache » : toujours vérifier auprès du serveur, pour ne pas garder une vieille version
+    fetch(new Request(e.request.url, { cache: "no-cache", credentials: "same-origin" }))
       .then((res) => {
         const copy = res.clone();
         caches.open(CACHE).then((c) => c.put(e.request, copy));

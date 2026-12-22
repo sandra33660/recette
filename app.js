@@ -53,7 +53,12 @@ async function init() {
   window.addEventListener("hashchange", render);
   render();
   if ("serviceWorker" in navigator && location.protocol !== "file:") {
-    navigator.serviceWorker.register("sw.js").catch(() => {});
+    navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).then((reg) => reg.update()).catch(() => {});
+    // Nouvelle version installée : on recharge une fois pour l'utiliser tout de suite
+    let recharge = false;
+    navigator.serviceWorker.addEventListener("controllerchange", () => {
+      if (!recharge && navigator.serviceWorker.controller) { recharge = true; location.reload(); }
+    });
   }
 }
 
