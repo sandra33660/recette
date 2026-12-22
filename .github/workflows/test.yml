@@ -26,3 +26,13 @@ jobs:
       - run: python -m pip install playwright==1.51.0
       - run: python -m playwright install --with-deps chromium
       - run: python test/smoke.py
+      - name: Checkout actual v1 production for migration preflight
+        uses: actions/checkout@v4
+        with:
+          ref: 963f50b17859b96b08584e93b5c365e8453d3cf5
+          path: .release-v1
+          persist-credentials: false
+      - name: Build recovery UI (no deployment)
+        run: python scripts/build-release.py --mode recovery --current-dir . --legacy-dir .release-v1 --output "${{ runner.temp }}/recette-recovery"
+      - name: Same-origin v1 → v2 → recovery → v2
+        run: python test/migration.py --legacy-dir .release-v1 --current-dir . --recovery-dir "${{ runner.temp }}/recette-recovery"

@@ -108,3 +108,8 @@ python test/smoke.py
 ```
 
 Les recettes de démarrage (y compris les 44 anciennes fiches reprises dans artefact.js) sont publiques dans le dépôt ; les recettes ajoutées par la suite sont locales à ton navigateur, sauf export ou partage explicite.
+
+
+## Mise à jour et récupération
+
+Avant toute publication, suis la [procédure de sauvegarde et de récupération](docs/RECUPERATION.md). La CI vérifie la migration réelle v1 → v2 → récupération → v2 sur la même origine et le même profil navigateur. Ne republie jamais la v1 brute une fois la base migrée en v2.
