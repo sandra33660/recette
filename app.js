@@ -1,14 +1,16 @@
 import { db, loadSettings, saveSettings } from "./db.js";
 import {
   uid, esc, md, minutes, ingredientText, ingredientsToText, parseIngredient,
-  compressImage, normalizeRecipe, download, extractJson,
+  compressImage, normalizeRecipe, download, extractJson, safePhoto, ingredientsToEditText,
 } from "./util.js";
 import {
-  askAI, setManualHandler, aiSettings, aiLabel, PROVIDERS, PRESETS, DEFAULTS,
+  askAI, setManualHandler, aiSettings, saveAiSettings, aiLabel, PROVIDERS, PRESETS, DEFAULTS,
   RECIPE_ACTIONS, TEXT_ACTIONS, textAction, planAction, parseRecipeReply, RECIPE_FORMAT,
 } from "./ai.js";
 import { SEED } from "./seed.js";
 import { ARTEFACT } from "./artefact.js";
+import { validateRecipe, createBackup, prepareRestore, aggregateShopping, shoppingItem, pantryMatches,
+  localDate, inDays, planShopping, durationMinutes, normalizeCooking } from "./domain.js";
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -18,6 +20,7 @@ const topbar = $("#topbar");
 const state = {
   recipes: [],
   shopping: [],
+  plan: [], pantry: [], cooking: null,
   filter: { q: "", cat: "all" },
 };
 
@@ -30,6 +33,12 @@ const CATEGORIES = ["Apéritif", "Entrée", "Plat", "Accompagnement", "Dessert",
 async function init() {
   state.recipes = await db.all("recipes");
   state.shopping = await db.all("shopping");
+  for (const id of ["plan", "pantry", "cooking"]) {
+    const record = await db.get("meta", id);
+    if (record) state[id] = record.value;
+  }
+  // Old imported images are sanitized before any rendering.
+  state.recipes = state.recipes.map(r => ({ ...r, photo: safePhoto(r.photo) }));
   const settings = loadSettings();
   if (!settings.seeded && state.recipes.length === 0) {
     const seeded = SEED.map((r) => normalizeRecipe(r));
@@ -52,13 +61,18 @@ async function init() {
   setManualHandler(manualAI);
   window.addEventListener("hashchange", render);
   render();
+  receiveSharedRecipe().catch(() => toast("Impossible de récupérer le partage."));
   if ("serviceWorker" in navigator && location.protocol !== "file:") {
-    navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).then((reg) => reg.update()).catch(() => {});
-    // Nouvelle version installée : on recharge une fois pour l'utiliser tout de suite
-    let recharge = false;
-    navigator.serviceWorker.addEventListener("controllerchange", () => {
-      if (!recharge && navigator.serviceWorker.controller) { recharge = true; location.reload(); }
-    });
+    navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).then(reg => {
+      if (reg.waiting) toast("Nouvelle version disponible : ferme puis rouvre l’appli quand tu as fini.");
+      reg.addEventListener("updatefound", () => {
+        reg.installing?.addEventListener("statechange", e => {
+          if (e.target.state === "installed" && navigator.serviceWorker.controller) toast("Mise à jour prête : ferme puis rouvre l’appli quand tu as fini.");
+        });
+      });
+      return reg.update();
+    }).catch(() => {});
+
   }
 }
 
@@ -66,13 +80,15 @@ function render() {
   const hash = location.hash.replace(/^#\/?/, "");
   const [route, id] = hash.split("/");
   window.scrollTo(0, 0);
-  const tab = { "": "recettes", r: "recettes", edit: "recettes", new: "recettes", ia: "ia", courses: "courses", reglages: "reglages" }[route] || "recettes";
+  const tab = { "": "recettes", r: "recettes", edit: "recettes", new: "recettes", ia: "ia", menu: "menu", frigo: "frigo", courses: "courses", reglages: "reglages" }[route] || "recettes";
   $$("#tabbar a").forEach((a) => a.classList.toggle("active", a.dataset.tab === tab));
   switch (route) {
-    case "r": return renderRecipe(decodeURIComponent(id));
-    case "edit": return renderEdit(decodeURIComponent(id));
+    case "r": return renderRecipe(id ? decodeURIComponent(id) : "");
+    case "edit": return renderEdit(id ? decodeURIComponent(id) : null);
     case "new": return renderEdit(null);
     case "ia": return renderAI();
+    case "menu": return renderMenu();
+    case "frigo": return renderPantry();
     case "courses": return renderShopping();
     case "reglages": return renderSettings();
     default: return renderList();
@@ -166,7 +182,7 @@ function manualAI({ system, prompt, image, title }) {
           <textarea class="prompt-box" readonly rows="6">${esc(full)}</textarea>
           <div class="row wrap">
             <button class="btn" id="cp">📋 Copier le message</button>
-            ${image ? `<a class="btn ghost" id="dl-photo" href="${image}" download="photo-recette.jpg">⬇️ Photo</a>` : ""}
+            ${image ? `<a class="btn ghost" id="dl-photo" href="${esc(safePhoto(image))}" download="photo-recette.jpg">⬇️ Photo</a>` : ""}
           </div>
           <div class="ai-links">
             Ouvrir :
@@ -204,13 +220,47 @@ async function runRecipeAction(req, { keep, asNew = true, extra = {} } = {}) {
   try {
     const reply = await askAI(req);
     const data = parseRecipeReply(reply);
-    const recipe = normalizeRecipe({ ...data, ...extra }, asNew ? {} : keep);
+    const raw = { ...data, ...extra };
+    const validated = validateRecipe(raw);
+    const recipe = normalizeRecipe(validated, asNew ? { id: uid(), photo: validated.photo } : keep);
+    if (asNew) recipe.id = uid();
+    // Never let an AI response silently overwrite or add content.
+    stop();
+    if (!(await previewRecipe(recipe, asNew ? null : keep))) return;
+    if (!asNew && keep) {
+      // Preserve a recoverable original before any approved in-place AI edit.
+      const snapshot = normalizeRecipe(keep, { ...keep, id: uid() });
+      snapshot.title = keep.title + " (avant IA)";
+      await saveRecipe(snapshot);
+    }
     await saveRecipe(recipe);
     location.hash = `#/r/${encodeURIComponent(recipe.id)}`;
     toast(asNew ? "Recette créée ✨" : "Recette mise à jour ✨");
   } catch (e) {
     if (e.message !== "Annulé") showError(e);
   } finally { stop(); }
+}
+
+function previewRecipe(recipe, previous = null) {
+  return new Promise(resolve => {
+    const m = modal(`<h2>${previous ? "Vérifier les modifications" : "Vérifier la recette"}</h2>
+      <p class="muted small">${previous ? "La recette actuelle ne change pas avant validation." : "Relis le résultat avant de l’ajouter."}</p>
+      ${previous ? `<details><summary>Version actuelle</summary><p><strong>${esc(previous.title)}</strong></p><p>${esc(previous.description)}</p><ul>${previous.ingredients.map(i => `<li>${esc(ingredientText(i))}</li>`).join("")}</ul><ol>${previous.steps.map(x => `<li>${esc(x)}</li>`).join("")}</ol><p>${esc(previous.notes)}</p></details>` : ""}
+      <h3>${esc(recipe.title)}</h3><p>${esc(recipe.description)}</p>
+      <p class="small">${recipe.servings} personnes · ${minutes(recipe.prepTime)} + ${minutes(recipe.cookTime)}</p>
+      <h4>Ingrédients</h4><ul>${recipe.ingredients.map(i => `<li>${esc(ingredientText(i))}</li>`).join("")}</ul>
+      <h4>Étapes</h4><ol>${recipe.steps.map(x => `<li>${esc(x)}</li>`).join("")}</ol>
+      <p>${esc(recipe.notes)}</p>
+      <div class="row end"><button class="btn ghost" data-close>Annuler</button><button class="btn primary" id="accept-preview">Enregistrer</button></div>`,
+      { onClose: () => resolve(false) });
+    $("#accept-preview", m.el).onclick = () => { resolve(true); m.close(); };
+  });
+}
+async function setMeta(id, value) {
+  const previous = state[id];
+  state[id] = value;
+  try { await db.put("meta", { id, value }); }
+  catch (error) { if (state[id] === value) state[id] = previous; throw error; }
 }
 
 /** Lance une action IA qui renvoie du texte. */
@@ -243,6 +293,7 @@ function renderList() {
   const cats = [...new Set(state.recipes.map((r) => r.category).filter(Boolean))].sort();
   const tags = [...new Set(state.recipes.flatMap((r) => r.tags))].sort();
   view.innerHTML = `
+    ${state.cooking && state.recipes.some(x => x.id === state.cooking.recipeId) ? `<section class="block resume-cooking"><p>👩‍🍳 Cuisine en cours : <strong>${esc(state.recipes.find(x => x.id === state.cooking.recipeId).title)}</strong></p><button class="btn primary" id="resume-cook">Reprendre</button></section>` : ""}
     <div class="search">
       <input id="q" type="search" placeholder="Chercher une recette, un ingrédient, un tag…" value="${esc(state.filter.q)}" />
     </div>
@@ -254,6 +305,10 @@ function renderList() {
       ${tags.map((t) => chip("tag:" + t, "#" + t)).join("")}
     </div>
     <div id="grid" class="grid"></div>`;
+  $("#resume-cook")?.addEventListener("click", () => {
+    const r = state.recipes.find(x => x.id === state.cooking?.recipeId);
+    if (r) cookMode(r, state.cooking.servings);
+  });
   const q = $("#q");
   q.addEventListener("input", () => { state.filter.q = q.value; drawGrid(); });
   $$("#chips .chip").forEach((c) => c.addEventListener("click", () => {
@@ -293,7 +348,7 @@ function drawGrid() {
   }
   grid.innerHTML = list.map((r) => `
     <a class="card" href="#/r/${encodeURIComponent(r.id)}">
-      <div class="card-img">${r.photo ? `<img src="${r.photo}" alt="" loading="lazy" />` : `<span>${esc(r.emoji || "🍽️")}</span>`}
+      <div class="card-img">${r.photo ? `<img src="${esc(safePhoto(r.photo))}" alt="" loading="lazy" />` : `<span>${esc(r.emoji || "🍽️")}</span>`}
         ${r.favorite ? `<span class="fav-badge">❤️</span>` : ""}</div>
       <div class="card-body">
         <h3>${esc(r.title)}</h3>
@@ -319,7 +374,7 @@ function renderRecipe(id) {
   });
 
   view.innerHTML = `
-    <div class="hero">${r.photo ? `<img src="${r.photo}" alt="" />` : `<span>${esc(r.emoji || "🍽️")}</span>`}</div>
+    <div class="hero">${r.photo ? `<img src="${esc(safePhoto(r.photo))}" alt="" />` : `<span>${esc(r.emoji || "🍽️")}</span>`}</div>
     <section class="recipe-head">
       <h2 class="title">${esc(r.title)}</h2>
       ${r.description ? `<p class="lead">${esc(r.description)}</p>` : ""}
@@ -412,7 +467,7 @@ function renderRecipe(id) {
 
   $("#to-cart").onclick = async () => {
     const f = servings / (r.servings || 4);
-    const items = r.ingredients.map((ing) => ({ id: uid(), text: ingredientText(ing, f), done: false, recipe: r.title, recipeId: r.id, at: Date.now() }));
+    const items = r.ingredients.map(ing => shoppingItem(ing, f, r.title, r.id));
     await db.putMany("shopping", items);
     state.shopping.push(...items);
     toast(`${items.length} ingrédients ajoutés aux courses 🛒`);
@@ -459,6 +514,8 @@ function renderRecipe(id) {
   $("#del").onclick = async () => {
     if (!(await confirmBox(`Supprimer « ${r.title} » ?`))) return;
     await db.del("recipes", r.id);
+    await setMeta("plan", state.plan.filter(slot => slot.recipeId !== r.id));
+    if (state.cooking?.recipeId === r.id) await setMeta("cooking", null);
     state.recipes = state.recipes.filter((x) => x.id !== r.id);
     location.hash = "#/";
     toast("Recette supprimée");
@@ -500,79 +557,88 @@ async function shareRecipe(r, servings) {
 /* ------------------------------------------------------------------ */
 
 async function cookMode(r, servings) {
-  let i = 0;
-  let wake = null;
-  try { wake = await navigator.wakeLock?.request("screen"); } catch {}
-  const timers = [];
-  const f = servings / (r.servings || 4);
+  if (state.cooking && state.cooking.recipeId !== r.id && !(await confirmBox("Une autre recette est en cours. Commencer celle-ci et remplacer la session ?"))) return;
+  const session = normalizeCooking(state.cooking?.recipeId === r.id ? state.cooking : { servings }, r);
+  let i = session.index, wake = null, closed = false;
+  const timers = session.timers, checked = new Set(session.checked);
+  async function keepAwake() {
+    if (!closed && document.visibilityState === "visible" && (!wake || wake.released)) {
+      try { wake = await navigator.wakeLock?.request("screen"); } catch {}
+    }
+  }
+  const f = session.servings / (r.servings || 4);
   const el = document.createElement("div");
   el.className = "cook";
   document.body.appendChild(el);
   document.body.classList.add("no-scroll");
-
-  const stepsAll = [{ ings: true }, ...r.steps.map((s) => ({ text: s }))];
+  const save = () => setMeta("cooking", { ...session, index: i, checked: [...checked], timers: timers.map(t => ({ ...t })) }).catch(showError);
+  await save(); await keepAwake();
+  document.addEventListener("visibilitychange", keepAwake);
+  const stepsAll = [{ ings: true }, ...r.steps.map(text => ({ text }))];
   const draw = () => {
     const s = stepsAll[i];
-    const time = s.text && s.text.match(/(\d+)\s*(?:min|minutes?)\b/i);
-    const hours = s.text && s.text.match(/(\d+)\s*h(?:eures?)?\b/i);
-    const timerMin = time ? +time[1] : hours ? +hours[1] * 60 : 0;
+    const timerMin = durationMinutes(s.text);
     el.innerHTML = `
       <div class="cook-top">
-        <button class="icon-btn" id="x" aria-label="Fermer">✕</button>
+        <button class="icon-btn" id="x" aria-label="Mettre en pause">✕</button>
         <span>${i === 0 ? "Ingrédients" : `Étape ${i} / ${r.steps.length}`}</span>
         <span class="timers" id="timers"></span>
       </div>
       <div class="cook-progress"><div style="width:${(i / Math.max(1, stepsAll.length - 1)) * 100}%"></div></div>
       <div class="cook-body">
         ${s.ings
-          ? `<h2>${esc(r.title)}</h2><p class="muted">Pour ${servings} personnes — prépare tout avant de commencer :</p>
-             <ul class="ingredients big">${r.ingredients.map((ing) => `<li><span class="check"></span>${esc(ingredientText(ing, f))}</li>`).join("")}</ul>`
+          ? `<h2>${esc(r.title)}</h2><p class="muted">Pour ${session.servings} personnes — prépare tout avant de commencer :</p>
+             <ul class="ingredients big">${r.ingredients.map((ing, index) => `<li data-index="${index}" class="${checked.has(index) ? "done" : ""}"><span class="check"></span>${esc(ingredientText(ing, f))}</li>`).join("")}</ul>`
           : `<p class="cook-step">${esc(s.text)}</p>
-             ${timerMin ? `<button class="btn primary" id="timer">⏲️ Lancer un minuteur de ${minutes(timerMin)}</button>` : ""}`}
+              ${timerMin ? `<button class="btn primary" id="timer">⏲️ Lancer un minuteur de ${minutes(timerMin)}</button>` : ""}`}
+        <p class="muted small">Tu peux reprendre plus tard. Garde l’appli ouverte pour entendre les alarmes à l’heure.</p>
       </div>
       <div class="cook-nav">
         <button class="btn" id="prev" ${i === 0 ? "disabled" : ""}>‹ Précédent</button>
         ${i < stepsAll.length - 1 ? `<button class="btn primary" id="next">Suivant ›</button>` : `<button class="btn primary" id="end">Terminé 🎉</button>`}
       </div>`;
-    $$(".ingredients li", el).forEach((li) => li.onclick = () => li.classList.toggle("done"));
-    $("#x", el).onclick = close;
-    $("#prev", el).onclick = () => { i--; draw(); };
-    $("#next", el) && ($("#next", el).onclick = () => { i++; draw(); });
-    $("#end", el) && ($("#end", el).onclick = close);
-    $("#timer", el) && ($("#timer", el).onclick = () => { startTimer(timerMin, i); });
-    drawTimers();
-  };
-  const startTimer = (min, step) => {
-    timers.push({ end: Date.now() + min * 60000, label: `É${step}`, rang: false });
-    drawTimers();
-    toast(`Minuteur lancé : ${minutes(min)}`);
-  };
-  const drawTimers = () => {
-    const box = $("#timers", el);
-    if (!box) return;
-    box.innerHTML = timers.map((t) => {
-      const left = Math.max(0, Math.round((t.end - Date.now()) / 1000));
-      return `<span class="timer ${left === 0 ? "ring" : ""}">⏲️ ${t.label} ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}</span>`;
-    }).join("");
-  };
-  const tick = setInterval(() => {
-    timers.forEach((t) => {
-      if (!t.rang && Date.now() >= t.end) {
-        t.rang = true;
-        beep();
-        navigator.vibrate?.([300, 100, 300]);
-        toast(`⏰ Minuteur ${t.label} terminé !`);
-      }
+    $$(".ingredients li", el).forEach(li => li.onclick = () => {
+      const index = Number(li.dataset.index);
+      checked.has(index) ? checked.delete(index) : checked.add(index);
+      li.classList.toggle("done"); save();
+    });
+    $("#x", el).onclick = () => close(false);
+    $("#prev", el).onclick = () => { i--; save(); draw(); };
+    $("#next", el) && ($("#next", el).onclick = () => { i++; save(); draw(); });
+    $("#end", el) && ($("#end", el).onclick = () => close(true));
+    $("#timer", el) && ($("#timer", el).onclick = () => {
+      timers.push({ end: Date.now() + timerMin * 60000, label: `É${i}`, rang: false });
+      save(); drawTimers(); toast(`Minuteur lancé : ${minutes(timerMin)}`);
     });
     drawTimers();
-  }, 1000);
-  function close() {
-    clearInterval(tick);
-    wake?.release?.();
-    el.remove();
-    document.body.classList.remove("no-scroll");
+  };
+  function drawTimers() {
+    const box = $("#timers", el); if (!box) return;
+    box.innerHTML = timers.map((t, n) => {
+      const left = Math.max(0, Math.ceil((t.end - Date.now()) / 1000));
+      return `<button class="timer ${left === 0 ? "ring" : ""}" data-timer="${n}" aria-label="Retirer minuteur">⏲️ ${esc(t.label)} ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")} ×</button>`;
+    }).join("");
+    $$("[data-timer]", box).forEach(button => button.onclick = () => { timers.splice(+button.dataset.timer, 1); save(); drawTimers(); });
   }
-  draw();
+  function tickTimers() {
+    let changed = false;
+    timers.forEach(t => {
+      if (!t.rang && Date.now() >= t.end) {
+        t.rang = true; changed = true; beep(); navigator.vibrate?.([300, 100, 300]); toast(`⏰ Minuteur ${t.label} terminé !`);
+      }
+    });
+    if (changed) save();
+    drawTimers();
+  }
+  const tick = setInterval(tickTimers, 1000);
+  async function close(finished) {
+    if (finished && timers.some(t => t.end > Date.now()) && !(await confirmBox("Des minuteurs sont encore actifs. Terminer quand même ?"))) return;
+    closed = true; clearInterval(tick); document.removeEventListener("visibilitychange", keepAwake);
+    wake?.release?.();
+    if (finished) await setMeta("cooking", null); else await save();
+    el.remove(); document.body.classList.remove("no-scroll"); render();
+  }
+  draw(); tickTimers();
 }
 
 function beep() {
@@ -585,6 +651,7 @@ function beep() {
       g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + t + 0.3);
       o.start(ctx.currentTime + t); o.stop(ctx.currentTime + t + 0.3);
     });
+    setTimeout(() => ctx.close().catch(() => {}), 1300);
   } catch {}
 }
 
@@ -602,7 +669,7 @@ function renderEdit(id) {
     <form id="f" class="form">
       <label class="photo-pick" id="photo-pick">
         <input type="file" accept="image/*" id="photo" hidden />
-        <div id="photo-prev">${photo ? `<img src="${photo}" alt="" />` : `<span>📷<br/><small>Ajouter une photo</small></span>`}</div>
+        <div id="photo-prev">${photo ? `<img src="${esc(safePhoto(photo))}" alt="" />` : `<span>📷<br/><small>Ajouter une photo</small></span>`}</div>
       </label>
       ${photo ? `<button type="button" class="link danger small" id="rm-photo">Retirer la photo</button>` : ""}
       <div class="row">
@@ -611,9 +678,9 @@ function renderEdit(id) {
       </div>
       <label class="field">Description<input name="description" value="${esc(r.description)}" placeholder="Une phrase qui donne envie" /></label>
       <div class="row">
-        <label class="field">Portions<input name="servings" type="number" min="1" inputmode="numeric" value="${r.servings}" /></label>
-        <label class="field">Prépa (min)<input name="prepTime" type="number" min="0" inputmode="numeric" value="${r.prepTime || ""}" /></label>
-        <label class="field">Cuisson (min)<input name="cookTime" type="number" min="0" inputmode="numeric" value="${r.cookTime || ""}" /></label>
+        <label class="field">Portions<input name="servings" type="number" min="1" inputmode="numeric" value="${esc(r.servings)}" /></label>
+        <label class="field">Prépa (min)<input name="prepTime" type="number" min="0" inputmode="numeric" value="${esc(r.prepTime || "")}" /></label>
+        <label class="field">Cuisson (min)<input name="cookTime" type="number" min="0" inputmode="numeric" value="${esc(r.cookTime || "")}" /></label>
       </div>
       <div class="row">
         <label class="field grow">Catégorie
@@ -626,7 +693,7 @@ function renderEdit(id) {
       </div>
       <label class="field">Tags <small class="muted">(séparés par des virgules)</small><input name="tags" value="${esc(r.tags.join(", "))}" placeholder="végétarien, rapide, hiver" /></label>
       <label class="field">Ingrédients <small class="muted">(un par ligne : « 200 g farine »)</small>
-        <textarea name="ingredients" rows="8" placeholder="250 g farine&#10;3 oeufs&#10;1 pincée de sel">${esc(ingredientsToText(r.ingredients))}</textarea></label>
+        <textarea name="ingredients" rows="8" placeholder="250 g farine&#10;3 oeufs&#10;1 pincée de sel">${esc(ingredientsToEditText(r.ingredients))}</textarea></label>
       <label class="field">Étapes <small class="muted">(une par ligne)</small>
         <textarea name="steps" rows="8" placeholder="Préchauffer le four à 180 °C.&#10;Mélanger…">${esc(r.steps.join("\n"))}</textarea></label>
       <label class="field">Notes<textarea name="notes" rows="3" placeholder="Astuces, souvenirs, conservation…">${esc(r.notes)}</textarea></label>
@@ -639,8 +706,8 @@ function renderEdit(id) {
 
   $("#photo").onchange = async (e) => {
     const file = e.target.files[0]; if (!file) return;
-    photo = await compressImage(file);
-    $("#photo-prev").innerHTML = `<img src="${photo}" alt="" />`;
+    try { photo = await compressImage(file); } catch (e) { showError(e); return; }
+    $("#photo-prev").innerHTML = `<img src="${esc(safePhoto(photo))}" alt="" />`;
   };
   $("#rm-photo") && ($("#rm-photo").onclick = () => { photo = ""; $("#photo-prev").innerHTML = `<span>📷<br/><small>Ajouter une photo</small></span>`; });
 
@@ -648,7 +715,7 @@ function renderEdit(id) {
     e.preventDefault();
     const d = Object.fromEntries(new FormData(e.target));
     const recipe = normalizeRecipe(
-      { ...d, ingredients: d.ingredients.split("\n").map(parseIngredient).filter(Boolean), steps: d.steps.split("\n") },
+      { ...d, ingredients: existing && d.ingredients === ingredientsToEditText(r.ingredients) ? r.ingredients : d.ingredients.split("\n").map(parseIngredient).filter(Boolean), steps: d.steps.split("\n") },
       { id: r.id, photo, favorite: r.favorite, rating: r.rating, extras: r.extras, createdAt: r.createdAt },
     );
     await saveRecipe(recipe);
@@ -703,9 +770,11 @@ function renderAI() {
   $("#go-txt").onclick = () => { const v = $("#txt").value.trim(); if (!v) return toast("Colle une recette"); runRecipeAction(RECIPE_ACTIONS.import(v)); };
   $("#pic").onchange = async (e) => {
     const file = e.target.files[0]; if (!file) return;
-    const img = await compressImage(file, 1568, 0.85);
-    const keepPhoto = await confirmPhoto(img);
-    runRecipeAction({ ...RECIPE_ACTIONS.photo(), image: img }, { extra: keepPhoto ? { photo: await compressImage(file) } : {} });
+    try {
+      const img = await compressImage(file, 1568, 0.85);
+      const keepPhoto = await confirmPhoto(img);
+      runRecipeAction({ ...RECIPE_ACTIONS.photo(), image: img }, { extra: keepPhoto ? { photo: await compressImage(file) } : {} });
+    } catch (e) { showError(e); }
   };
   $("#go-plan").onclick = async () => {
     const txt = await runTextAction(planAction(state.recipes, $("#wish").value.trim()));
@@ -717,9 +786,27 @@ function renderAI() {
   $("#file").onchange = (e) => importFile(e.target.files[0]);
 }
 
+async function receiveSharedRecipe() {
+  const u = new URL(location.href), id = u.searchParams.get("share");
+  if (!id || !/^[a-z0-9]+$/i.test(id)) return;
+  const cache = await caches.open("mes-recettes-share-inbox");
+  const request = new URL("share-inbox/" + id, new URL("./", location.href));
+  const result = await cache.match(request);
+  if (!result) return;
+  const body = await result.text();
+  u.searchParams.delete("share"); u.hash = "#/ia";
+  history.replaceState(null, "", u);
+  renderAI();
+  $("#txt").value = body;
+  $("#txt").focus();
+  toast("Partage reçu : relis le texte, puis importe la recette.");
+  // Once copied into the composer, no persistent inbox item is needed.
+  await cache.delete(request);
+}
+
 function confirmPhoto(img) {
   return new Promise((resolve) => {
-    const m = modal(`<img src="${img}" class="preview" alt="" />
+    const m = modal(`<img src="${esc(safePhoto(img))}" class="preview" alt="" />
       <p>Garder cette photo comme illustration de la recette ?</p>
       <div class="row end"><button class="btn ghost" id="no">Non (page de livre…)</button><button class="btn primary" id="yes">Oui</button></div>`,
       { onClose: () => resolve(false) });
@@ -731,18 +818,30 @@ function confirmPhoto(img) {
 async function importFile(file) {
   if (!file) return;
   try {
-    const data = extractJson(await file.text());
-    const list = Array.isArray(data) ? data : data.recipes || data.recettes || [data];
-    const existingIds = new Set(state.recipes.map((r) => r.id));
-    const recipes = list.map((x) => normalizeRecipe(x, { id: x.id && !existingIds.has(x.id) ? x.id : uid(), photo: x.photo || "", extras: x.extras || [], favorite: !!x.favorite, rating: x.rating || 0, createdAt: x.createdAt }));
-    await db.putMany("recipes", recipes);
-    state.recipes.push(...recipes);
-    toast(`${recipes.length} recette(s) importée(s) 📥`);
-    location.hash = "#/";
-  } catch (e) { showError(new Error("Fichier illisible : " + e.message)); }
+    if (file.size > 80 * 1024 * 1024) throw new Error("Fichier trop volumineux (80 Mo maximum).");
+    const data = JSON.parse(await file.text());
+    const initial = prepareRestore(state, data);
+    const choice = await new Promise(resolve => {
+      const m = modal(`<h2>Vérifier l’import</h2>
+        <p>${initial.added} nouvelle(s) recette(s), ${initial.duplicates} déjà présente(s).</p>
+        <p>${initial.full ? "Cette sauvegarde contient aussi les courses, menus, le frigo et la cuisine en cours." : "Les autres données ne seront pas modifiées."}</p>
+        <label><input id="overwrite" type="checkbox" /> Remplacer les recettes et autres entrées dont l’identifiant existe déjà</label>
+        ${initial.full ? `<p><label><input id="exact" type="checkbox" /> Restauration intégrale : remplacer les données locales par celles de ce fichier (les ajouts locaux seront effacés)</label></p>` : ""}
+        <div class="row end"><button class="btn ghost" data-close>Annuler</button><button class="btn primary" id="restore-confirm">Valider l’import</button></div>`, { onClose: () => resolve(null) });
+      $("#restore-confirm", m.el).onclick = () => { resolve({ overwrite: $("#overwrite", m.el).checked, exact: Boolean($("#exact", m.el)?.checked) }); m.close(); };
+    });
+    if (!choice) return;
+    const source = choice.exact ? { recipes: [], shopping: [], plan: [], pantry: [], cooking: null } : state;
+    const prepared = prepareRestore(source, data, { overwrite: choice.exact || choice.overwrite });
+    if (choice.exact && !(await confirmBox("Confirmer la restauration intégrale ? Les données locales absentes du fichier seront supprimées."))) return;
+    await db.replaceData(prepared.data);
+    Object.assign(state, prepared.data);
+    toast(`${prepared.added} ajoutée(s), ${prepared.updated} mise(s) à jour, ${prepared.duplicates} doublon(s) ignoré(s).`);
+    location.hash = "#/"; render();
+  } catch (e) { showError(new Error("Import impossible : " + e.message)); }
 }
 
-const exportable = (list) => ({ app: "mes-recettes", version: 1, exportedAt: new Date().toISOString(), recipes: list });
+const exportable = list => ({ app: "mes-recettes", version: 1, exportedAt: new Date().toISOString(), recipes: list });
 
 /* ------------------------------------------------------------------ */
 /*  Liste de courses                                                   */
@@ -750,50 +849,149 @@ const exportable = (list) => ({ app: "mes-recettes", version: 1, exportedAt: new
 
 function renderShopping() {
   setTop("Courses", { actions: `<button class="icon-btn" id="share-list" aria-label="Partager">📤</button>` });
-  const groups = {};
-  state.shopping.sort((a, b) => a.at - b.at).forEach((it) => { (groups[it.recipe || "Divers"] ||= []).push(it); });
+  const rows = aggregateShopping(state.shopping);
+  const groups = new Map();
+  rows.forEach(row => {
+    const key = row.done ? "✅ Déjà pris" : row.aisle;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(row);
+  });
   view.innerHTML = `
     <form id="add" class="row add-item">
-      <input id="item" placeholder="Ajouter un article…" autocomplete="off" />
+      <input id="item" placeholder="Ajouter un article (ex. : 300 g farine)…" required autocomplete="off" />
       <button class="btn primary">＋</button>
     </form>
-    ${state.shopping.length ? "" : `<div class="empty"><p>Ta liste est vide.</p><p class="muted small">Depuis une recette, touche « 🛒 Ajouter aux courses ».</p></div>`}
-    ${Object.entries(groups).map(([g, items]) => `
-      <section class="block">
-        <h3>${esc(g)}</h3>
-        <ul class="shopping">
-          ${items.map((it) => `<li class="${it.done ? "done" : ""}" data-id="${it.id}"><span class="check"></span><span class="txt">${esc(it.text)}</span><button class="x" data-rm="${it.id}" aria-label="Retirer">✕</button></li>`).join("")}
-        </ul>
-      </section>`).join("")}
-    ${state.shopping.length ? `<div class="row wrap center">
+    <p class="muted small">Quantités compatibles regroupées par rayon ; les articles sans quantité ou aux unités différentes restent séparés.</p>
+    ${rows.length ? "" : `<div class="empty"><p>Ta liste est vide.</p><p class="muted small">Ajoute des ingrédients depuis une recette ou ton menu.</p></div>`}
+    ${[...groups.entries()].map(([g, items]) => `<section class="block">
+      <h3>${esc(g)}</h3><ul class="shopping">${items.map(row => {
+        const index = rows.indexOf(row);
+        return `<li class="${row.done ? "done" : ""}"><button type="button" class="shopping-check" data-row="${index}" aria-pressed="${row.done}"><span class="check"></span><span class="txt">${esc(row.text)}${row.recipes.length ? `<small class="muted sources">${esc(row.recipes.join(", "))}</small>` : ""}</span></button><button class="x" data-rm="${index}" aria-label="Retirer ${esc(row.text)}">✕</button></li>`;
+      }).join("")}</ul></section>`).join("")}
+    ${rows.length ? `<div class="row wrap center">
       <button class="btn" id="clear-done">Retirer les articles cochés</button>
       <button class="btn ghost danger" id="clear-all">Tout vider</button></div>` : ""}`;
-
-  $("#add").onsubmit = async (e) => {
+  $("#add").onsubmit = async e => {
     e.preventDefault();
     const v = $("#item").value.trim(); if (!v) return;
-    const it = { id: uid(), text: v, done: false, recipe: "", at: Date.now() };
+    const parsed = parseIngredient(v);
+    if (!parsed?.name) return toast("Ajoute le nom de l’article.");
+    const it = shoppingItem(parsed);
     await db.put("shopping", it); state.shopping.push(it); renderShopping(); $("#item").focus();
   };
-  $$(".shopping li").forEach((li) => li.addEventListener("click", async (e) => {
-    const it = state.shopping.find((x) => x.id === li.dataset.id);
-    if (e.target.dataset.rm) {
-      await db.del("shopping", it.id); state.shopping = state.shopping.filter((x) => x !== it); return renderShopping();
-    }
-    it.done = !it.done; await db.put("shopping", it); li.classList.toggle("done");
-  }));
+  $$("[data-row]").forEach(b => b.onclick = async () => {
+    const row = rows[+b.dataset.row];
+    const changed = state.shopping.filter(x => row.ids.includes(x.id)).map(x => ({ ...x, done: !row.done }));
+    await db.putMany("shopping", changed);
+    const map = new Map(changed.map(x => [x.id, x]));
+    state.shopping = state.shopping.map(x => map.get(x.id) || x);
+    renderShopping();
+  });
+  $$("[data-rm]").forEach(b => b.onclick = async () => {
+    const row = rows[+b.dataset.rm];
+    if (row.ids.length > 1 && !(await confirmBox("Retirer tous les ingrédients regroupés dans cet article ?"))) return;
+    for (const id of row.ids) await db.del("shopping", id);
+    state.shopping = state.shopping.filter(x => !row.ids.includes(x.id)); renderShopping();
+  });
   $("#clear-done") && ($("#clear-done").onclick = async () => {
-    for (const it of state.shopping.filter((x) => x.done)) await db.del("shopping", it.id);
-    state.shopping = state.shopping.filter((x) => !x.done); renderShopping();
+    for (const it of state.shopping.filter(x => x.done)) await db.del("shopping", it.id);
+    state.shopping = state.shopping.filter(x => !x.done); renderShopping();
   });
   $("#clear-all") && ($("#clear-all").onclick = async () => {
     if (!(await confirmBox("Vider toute la liste de courses ?"))) return;
     await db.clear("shopping"); state.shopping = []; renderShopping();
   });
   $("#share-list").onclick = async () => {
-    const text = "🛒 Liste de courses\n\n" + state.shopping.filter((x) => !x.done).map((x) => "• " + x.text).join("\n");
+    const text = [...groups].filter(([g]) => g !== "✅ Déjà pris").map(([g, items]) => g + "\n" + items.map(x => "• " + x.text).join("\n")).join("\n\n");
     if (navigator.share) { try { await navigator.share({ title: "Liste de courses", text }); } catch {} } else copy(text);
   };
+}
+
+// A saved calendar is independent of AI suggestions and works offline.
+let weekOffset = 0;
+const monday = () => { const today = new Date(); return inDays(localDate(today), -(today.getDay() || 7) + 1 + weekOffset * 7); };
+function renderMenu() {
+  setTop("Mon menu");
+  const first = monday(), last = inDays(first, 6);
+  const dates = Array.from({ length: 7 }, (_, i) => inDays(first, i));
+  const recipes = [...state.recipes].sort((a, b) => a.title.localeCompare(b.title, "fr"));
+  const label = date => new Intl.DateTimeFormat("fr-FR", { weekday: "long", day: "numeric", month: "short" }).format(new Date(date + "T12:00:00"));
+  view.innerHTML = `<section class="block">
+      <div class="row between"><button class="btn" id="prev-week" aria-label="Semaine précédente">‹</button><strong>${esc(label(first))} – ${esc(label(last))}</strong><button class="btn" id="next-week" aria-label="Semaine suivante">›</button></div>
+      <div class="row wrap"><button class="btn small" id="today-week">Cette semaine</button><button class="btn primary" id="week-shopping">🛒 Courses de la semaine</button></div>
+      <p class="muted small">Choisis les repas et les portions. Tes menus sont enregistrés automatiquement.</p>
+    </section>
+    ${dates.map(date => `<section class="block meal-day"><h3>${esc(label(date))}</h3>
+      ${["midi", "soir"].map(meal => {
+        const slot = state.plan.find(x => x.date === date && x.meal === meal);
+        const r = recipes.find(x => x.id === slot?.recipeId);
+        return `<div class="meal-row" data-date="${date}" data-meal="${meal}">
+          <label class="field grow">${meal === "midi" ? "Déjeuner" : "Dîner"}
+            <select class="meal-recipe"><option value="">— Aucun repas —</option>${recipes.map(item => `<option value="${esc(item.id)}" ${r?.id === item.id ? "selected" : ""}>${esc(item.title)}</option>`).join("")}</select></label>
+          <label class="field portions">Pers.<input class="meal-servings" type="number" min="1" max="100" step="1" ${r ? "" : "disabled"} value="${esc(slot?.servings || 4)}" /></label>
+          ${r ? `<a class="btn small" href="#/r/${encodeURIComponent(r.id)}" aria-label="Ouvrir la recette">📖</a>` : ""}
+        </div>`;
+      }).join("")}</section>`).join("")}`;
+  $("#prev-week").onclick = () => { weekOffset--; renderMenu(); };
+  $("#next-week").onclick = () => { weekOffset++; renderMenu(); };
+  $("#today-week").onclick = () => { weekOffset = 0; renderMenu(); };
+  $$(".meal-row").forEach(row => {
+    const select = $(".meal-recipe", row), input = $(".meal-servings", row);
+    const persist = async changedRecipe => {
+      const r = recipes.find(x => x.id === select.value);
+      const id = row.dataset.date + ":" + row.dataset.meal;
+      const updated = state.plan.filter(x => x.id !== id);
+      if (r) updated.push({ id, date: row.dataset.date, meal: row.dataset.meal, recipeId: r.id, servings: Math.max(1, Math.min(100, Math.round(changedRecipe ? r.servings : Number(input.value) || r.servings))) });
+      await setMeta("plan", updated); renderMenu();
+    };
+    select.onchange = () => persist(true).catch(showError);
+    input.onchange = () => persist(false).catch(showError);
+  });
+  $("#week-shopping").onclick = async () => {
+    const slots = state.plan.filter(x => dates.includes(x.date));
+    const generated = planShopping(slots, state.recipes);
+    const isWeek = x => dates.some(d => x.planSlot?.startsWith(d + ":"));
+    const previous = state.shopping.filter(isWeek);
+    if (!generated.length && !previous.length) return toast("Choisis d’abord les repas de la semaine.");
+    if (previous.length && !(await confirmBox("Actualiser les courses générées de cette semaine ? Les articles ajoutés manuellement sont conservés."))) return;
+    const current = new Map(previous.map(x => [x.id, x]));
+    for (const x of generated) {
+      const old = current.get(x.id);
+      if (old?.text === x.text) x.done = old.done;
+    }
+    const next = [...state.shopping.filter(x => !isWeek(x)), ...generated];
+    await db.replaceShopping(next); state.shopping = next;
+    toast("Courses du menu mises à jour 🛒"); location.hash = "#/courses";
+  };
+}
+
+function renderPantry() {
+  setTop("Mon frigo");
+  view.innerHTML = `<section class="block">
+    <h3>Ce que j’ai déjà</h3><p class="muted small">Écris un ingrédient par ligne, même les produits du placard. La recherche fonctionne hors connexion, sans IA.</p>
+    <textarea id="pantry" rows="7" placeholder="Courgette&#10;Œufs&#10;Pâtes&#10;Crème">${esc(state.pantry.join("\n"))}</textarea>
+    <button class="btn primary" id="save-pantry">Enregistrer et trouver des recettes</button>
+    <p class="muted small">Le calcul compare les noms des ingrédients (sans vérifier les quantités disponibles). Les ingrédients manquants restent indiqués.</p>
+  </section><div id="pantry-results"></div>`;
+  function show() {
+    const matches = pantryMatches(state.recipes, state.pantry);
+    $("#pantry-results").innerHTML = matches.length ? matches.map(({ recipe: r, missing, score }) => `<section class="block">
+      <h3><a href="#/r/${encodeURIComponent(r.id)}">${esc(r.title)}</a></h3>
+      <p>${score === 1 ? "✅ Tous les ingrédients repérés" : `${r.ingredients.length - missing.length} / ${r.ingredients.length} ingrédients repérés`}</p>
+      ${missing.length ? `<p class="muted small">Manque : ${esc(missing.map(x => x.name).join(", "))}</p><button class="btn small" data-missing="${esc(r.id)}">🛒 Ajouter les ingrédients manquants</button>` : ""}
+      </section>`).join("") : `<div class="empty">${state.pantry.length ? "Aucune recette repérée. Essaye des noms proches de ceux de tes recettes." : "Ajoute les ingrédients de ton frigo ci-dessus."}</div>`;
+    $$("[data-missing]").forEach(b => b.onclick = async () => {
+      const row = matches.find(x => x.recipe.id === b.dataset.missing);
+      if (!row) return;
+      const items = row.missing.map(ing => shoppingItem(ing, 1, row.recipe.title, row.recipe.id));
+      await db.putMany("shopping", items); state.shopping.push(...items); toast("Ingrédients manquants ajoutés 🛒");
+    });
+  }
+  $("#save-pantry").onclick = async () => {
+    const values = [...new Set($("#pantry").value.split("\n").map(v => v.trim()).filter(Boolean))];
+    await setMeta("pantry", values); show(); toast("Frigo enregistré.");
+  };
+  show();
 }
 
 /* ------------------------------------------------------------------ */
@@ -802,7 +1000,7 @@ function renderShopping() {
 
 function renderSettings() {
   setTop("Réglages");
-  const s = aiSettings();
+  let s = aiSettings();
   const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
   const standalone = window.navigator.standalone || matchMedia("(display-mode: standalone)").matches;
   view.innerHTML = `
@@ -827,8 +1025,8 @@ function renderSettings() {
         <select id="provider">${Object.entries(PROVIDERS).map(([k, v]) => `<option value="${k}" ${s.provider === k ? "selected" : ""}>${v}</option>`).join("")}</select>
       </label>
       <div id="provider-cfg"></div>
-      <p class="muted small">🔒 Ta clé est enregistrée uniquement sur cet appareil et n'est envoyée qu'au service choisi. Chaque service facture l'usage de sa clé API (souvent quelques centimes par recette).</p>
-      <div class="row wrap"><button class="btn" id="test">Tester la connexion</button></div>
+      <p class="muted small">🔒 Ta clé est gardée uniquement en mémoire pendant cette session et n’est envoyée qu’au service choisi. Elle n’est pas incluse dans les sauvegardes. Chaque service facture l'usage de sa clé API (souvent quelques centimes par recette).</p>
+      <div class="row wrap"><button class="btn" id="test">Tester la connexion</button><button class="btn ghost" id="forget-keys">Oublier les clés</button></div>
     </section>
 
     <section class="block">
@@ -840,7 +1038,7 @@ function renderSettings() {
 
     <section class="block">
       <h3>💾 Mes données</h3>
-      <p class="muted small">${state.recipes.length} recette(s). Tout est stocké sur cet appareil : pense à exporter de temps en temps pour garder une sauvegarde (ou passer sur un autre appareil).</p>
+      <p class="muted small">${state.recipes.length} recette(s). Les recettes, courses, menus, frigo et la cuisine en cours sont stockés sur cet appareil. Exporte régulièrement pour garder une sauvegarde complète.</p>
       <div class="row wrap">
         <button class="btn" id="export">⬇️ Exporter tout (.json)</button>
         <label class="btn">⬆️ Importer<input type="file" accept=".json,application/json" id="import" hidden /></label>
@@ -850,6 +1048,7 @@ function renderSettings() {
     <p class="muted small center">Mes Recettes · fonctionne hors ligne · aucune donnée envoyée sans ton action</p>`;
 
   const draw = () => {
+    s = aiSettings();
     const p = $("#provider").value;
     const box = $("#provider-cfg");
     if (p === "manual") {
@@ -880,21 +1079,26 @@ function renderSettings() {
         const pr = PRESETS[$("#preset").value];
         if (pr.baseUrl || $("#preset").value === "custom") $("#base").value = pr.baseUrl;
         $("#model").value = pr.model;
-        link(); persist();
+        $("#key").value = "";
+        link(); persist(true);
       };
     }
-    $$("#provider-cfg input").forEach((i) => i.addEventListener("change", persist));
+    $$("#provider-cfg input").forEach((i) => i.addEventListener("change", () => persist()));
   };
 
-  const persist = () => {
-    const all = loadSettings();
+  const persist = (presetChanged = false) => {
     const ai = aiSettings();
     ai.provider = $("#provider").value;
     const key = $("#key")?.value.trim(), model = $("#model")?.value.trim();
     if (ai.provider === "anthropic") ai.anthropic = { key, model: model || DEFAULTS.anthropic.model };
     if (ai.provider === "gemini") ai.gemini = { key, model: model || DEFAULTS.gemini.model };
-    if (ai.provider === "openai") ai.openai = { preset: $("#preset").value, baseUrl: $("#base").value.trim(), key, model };
-    saveSettings({ ...all, ai });
+    if (ai.provider === "openai") {
+      const baseUrl = $("#base").value.trim();
+      const changed = ai.openai.baseUrl !== baseUrl;
+      if (changed && !presetChanged) { $("#key").value = ""; toast("Adresse modifiée : saisis une clé pour ce service."); }
+      ai.openai = { preset: $("#preset").value, baseUrl, key: changed ? "" : key, model };
+    }
+    saveAiSettings(ai);
   };
 
   $("#install") && ($("#install").onclick = async () => {
@@ -903,9 +1107,14 @@ function renderSettings() {
     installPrompt = null;
     renderSettings();
   });
-  $("#provider").onchange = () => { persist(); draw(); };
+  $("#provider").onchange = () => { saveAiSettings({ ...aiSettings(), provider: $("#provider").value }); draw(); };
   draw();
 
+  $("#forget-keys").onclick = () => {
+    const a = aiSettings();
+    for (const provider of ["anthropic", "gemini", "openai"]) a[provider].key = "";
+    saveAiSettings(a); draw(); toast("Clés oubliées.");
+  };
   $("#test").onclick = async () => {
     persist();
     if (aiSettings().provider === "manual") return toast("Le mode copier-coller n'a rien à tester 🙂");
@@ -918,12 +1127,12 @@ function renderSettings() {
 
   $("#cp-format").onclick = () => copy(
     `Écris-moi des recettes [précise ici ce que tu veux]. Réponds uniquement avec un tableau JSON (sans texte autour), chaque recette au format suivant :\n${RECIPE_FORMAT}`);
-  $("#export").onclick = () => download(`mes-recettes-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(exportable(state.recipes), null, 2));
+  $("#export").onclick = () => download(`mes-recettes-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(createBackup(state), null, 2));
   $("#import").onchange = (e) => importFile(e.target.files[0]);
   $("#wipe").onclick = async () => {
-    if (!(await confirmBox("Effacer toutes les recettes et la liste de courses de cet appareil ? (Exporte d'abord si tu veux les garder.)"))) return;
-    await db.clear("recipes"); await db.clear("shopping");
-    state.recipes = []; state.shopping = [];
+    if (!(await confirmBox("Effacer les recettes, courses, menus, frigo et la cuisine en cours de cet appareil ? (Exporte d'abord si tu veux les garder.)"))) return;
+    const empty = { recipes: [], shopping: [], plan: [], pantry: [], cooking: null };
+    await db.replaceData(empty); Object.assign(state, empty);
     toast("Tout est effacé");
     location.hash = "#/";
   };
@@ -937,4 +1146,4 @@ window.addEventListener("beforeinstallprompt", (e) => {
   if (location.hash.startsWith("#/reglages")) renderSettings();
 });
 
-init();
+init().catch(showError);

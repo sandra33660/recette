@@ -32,7 +32,7 @@ Dans **Réglages → Mon IA** :
 | **Gemini** (Google) | Oui | Clé gratuite sur aistudio.google.com |
 | **Compatible OpenAI** | Oui | ChatGPT/OpenAI, Mistral, OpenRouter (des centaines de modèles), Groq, DeepSeek, Ollama/LM Studio en local, ou n'importe quel service compatible. |
 
-La clé reste **uniquement sur ton appareil** et n'est envoyée qu'au service choisi.
+La clé API reste **uniquement en mémoire pendant la session** et n’est envoyée qu’au service choisi. Elle est oubliée au rechargement et n’est jamais incluse dans une sauvegarde. Le mode copier-coller reste disponible et gratuit, sans clé.
 
 **Format ouvert** : le format JSON d'une recette est affiché dans Réglages ; n'importe quelle IA peut produire un fichier que l'appli importe.
 
@@ -53,7 +53,7 @@ L'appli s'ouvre alors en plein écran avec son icône, comme une vraie appli.
 
 L'appli est un simple site statique (HTML/CSS/JS, aucune installation, aucun serveur).
 
-- **GitHub Pages** : le workflow `.github/workflows/pages.yml` publie l'appli à chaque modification.
+- **GitHub Pages** : le workflow `.github/workflows/pages.yml` publie uniquement depuis la branche principale choisie pour la production. Les branches de travail exécutent les tests sans déploiement.
   Activer une fois : *Settings → Pages → Source : GitHub Actions*. Adresse : `https://sandra33660.github.io/recette/`.
   ⚠️ Pages est gratuit pour un dépôt **public** (un dépôt privé demande un abonnement GitHub payant).
 - Ou glisser le dossier de l'appli sur **app.netlify.com/drop** (gratuit, 30 secondes).
@@ -74,7 +74,37 @@ python3 -m http.server 8000
   ai.js                 connecteurs IA + prompts
   db.js                 stockage local (IndexedDB)
   util.js               ingrédients, quantités, photos, JSON
+  domain.js             validation, sauvegarde, courses, planning, frigo, minuteurs
+  test/                 tests unitaires (sans dépendances)
   seed.js               recettes d'exemple
   sw.js                 hors ligne
   manifest.webmanifest  installation (icône, plein écran)
 ```
+
+## Nouvelles fonctions (sans serveur)
+
+- **Menu** : choisis les recettes du midi et du soir pour chaque jour, règle les portions, génère les courses de la semaine (une nouvelle génération met à jour les articles issus du plan).
+- **Courses** : les ingrédients de même nom et unité compatible sont regroupés par rayon ; les quantités de poids/volume sont converties lorsque nécessaire. Vérifie les articles proposés sans quantité.
+- **Mon frigo** : entre ce que tu as déjà et consulte les recettes les plus proches. La comparaison repose sur les noms, pas une vérification des stocks ni des quantités.
+- **Mode cuisine** : étapes, ingrédients cochés et échéances des minuteurs sont restaurés au retour. Pour entendre une alarme au bon moment, laisse l’appli ouverte : les navigateurs peuvent suspendre les minuteurs en arrière-plan.
+- **Partager depuis Android** : après installation et mise à jour de la PWA via un navigateur compatible, choisis Mes Recettes dans le menu Partager (texte ou lien). Relis le contenu dans l’onglet IA avant tout envoi. Un lien seul ne garantit pas la lecture du site ; copie le texte si nécessaire.
+- **Sauvegarde v2** : recettes, photos locales, courses, menus, frigo et session de cuisine, sans clés API. L’import prévisualise les ajouts/doublons et fusionne par défaut. La restauration intégrale ou le remplacement par identifiant demandent une validation. Les fichiers v1 sont toujours acceptés ; n’importe quel contenu JSON ne constitue pas une recette valide.
+- **IA** : chaque recette proposée est prévisualisée ; une correction approuvée conserve aussi une copie de la version précédente. Images importées limitées aux fichiers raster locaux (JPEG, PNG, GIF, WebP) encodés en data URL.
+- Mises à jour hors ligne : en cours de cuisine ou d'édition, pas de rechargement forcé par la nouvelle version du service worker. Ferme et rouvre l’appli pour l’appliquer ; incrémenter CACHE dans sw.js lors des modifications d’assets précachés.
+
+## Vérifications
+
+```bash
+npm test
+node --check app.js && node --check sw.js
+```
+
+La CI exécute aussi un parcours Chromium mobile isolé. Pour le lancer localement si Python et Playwright sont disponibles :
+
+```bash
+python -m pip install playwright
+python -m playwright install chromium
+python test/smoke.py
+```
+
+Les recettes de démarrage (y compris les 44 anciennes fiches reprises dans artefact.js) sont publiques dans le dépôt ; les recettes ajoutées par la suite sont locales à ton navigateur, sauf export ou partage explicite.

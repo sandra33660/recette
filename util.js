@@ -1,5 +1,12 @@
 export const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 
+// Only local raster data URLs. Never interpolate unchecked imported URLs into markup.
+export function safePhoto(value) {
+  if (typeof value !== "string" || value.length > 8000000) return "";
+  const parts = value.match(/^data:image\/(?:jpeg|png|gif|webp);base64,([A-Za-z0-9+/]+={0,2})$/i);
+  return parts && parts[1].length % 4 === 0 ? value : "";
+}
+
 export function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
@@ -47,7 +54,7 @@ export function parseIngredient(line) {
 }
 
 export function formatQty(q) {
-  if (q == null || isNaN(q)) return "";
+  if (q == null || !Number.isFinite(q)) return "";
   const whole = Math.floor(q);
   const frac = q - whole;
   const map = [[0.25, "¼"], [1 / 3, "⅓"], [0.5, "½"], [2 / 3, "⅔"], [0.75, "¾"]];
@@ -56,7 +63,7 @@ export function formatQty(q) {
     if (frac < 0.04) return String(whole);
     if (frac > 0.96) return String(whole + 1);
   }
-  const r = q >= 100 ? Math.round(q / 5) * 5 : Math.round(q * 10) / 10;
+  const r = Math.round(q * 1000) / 1000;
   return String(r).replace(".", ",");
 }
 
@@ -67,6 +74,14 @@ export function ingredientText(ing, factor = 1) {
   const main = [q, ing.unit].filter(Boolean).join(" ");
   const body = main ? main + (ing.unit ? link : " ") + ing.name : ing.name;
   return (body + (ing.note ? ` (${ing.note})` : "")).replace(/\s+/g, " ").replace("d' ", "d'").trim();
+}
+
+// Editable values are lossless: pretty fractions and rounded displays stay display-only.
+export function ingredientsToEditText(list = []) {
+  return list.map(i => {
+    const qty = i.qty != null && Number.isFinite(i.qty) ? String(i.qty).replace(".", ",") : "";
+    return [qty, i.unit, i.name, i.note ? "(" + i.note + ")" : ""].filter(Boolean).join(" ");
+  }).join("\n");
 }
 
 export function ingredientsToText(list = []) {
@@ -119,17 +134,17 @@ export function compressImage(file, max = 1200, quality = 0.8) {
 
 /** Met n'importe quel objet recette (venant d'une IA, d'un import…) au bon format. */
 export function normalizeRecipe(r = {}, keep = {}) {
-  const num = (v) => { const n = parseFloat(String(v ?? "").replace(",", ".")); return isNaN(n) ? null : n; };
+  const num = (v) => { const raw = String(v ?? "").trim().replace(",", "."); const n = raw === "" ? NaN : Number(raw); return Number.isFinite(n) ? n : null; };
   const ingredients = (Array.isArray(r.ingredients) ? r.ingredients : String(r.ingredients || "").split("\n"))
     .map((i) => {
       if (typeof i === "string") return parseIngredient(i);
       if (!i) return null;
       const name = i.name || i.nom || i.ingredient || "";
-      return { qty: num(i.qty ?? i.quantity ?? i.quantite), unit: i.unit || i.unite || "", name: String(name).trim(), note: i.note || "" };
+      return { qty: num(i.qty ?? i.quantity ?? i.quantite), unit: String(i.unit || i.unite || ""), name: String(name).trim(), note: String(i.note || "") };
     })
     .filter((i) => i && i.name);
   const steps = (Array.isArray(r.steps) ? r.steps : Array.isArray(r.etapes) ? r.etapes : String(r.steps || "").split("\n"))
-    .map((s) => (typeof s === "string" ? s : s?.text || s?.texte || "").replace(/^\s*\d+[.)]\s*/, "").trim())
+    .map((s) => String(typeof s === "string" ? s : s?.text || s?.texte || "").replace(/^\s*\d+[.)]\s*/, "").trim())
     .filter(Boolean);
   const tags = (Array.isArray(r.tags) ? r.tags : String(r.tags || "").split(","))
     .map((t) => String(t).trim().replace(/^#/, "").toLowerCase()).filter(Boolean);
@@ -139,7 +154,7 @@ export function normalizeRecipe(r = {}, keep = {}) {
     title: String(r.title || r.titre || "Recette sans titre").trim(),
     description: String(r.description || "").trim(),
     emoji: r.emoji || "",
-    photo: keep.photo ?? r.photo ?? "",
+    photo: safePhoto(keep.photo ?? r.photo),
     servings: num(r.servings ?? r.portions) || 4,
     prepTime: num(r.prepTime ?? r.preparation) || 0,
     cookTime: num(r.cookTime ?? r.cuisson) || 0,
@@ -152,7 +167,7 @@ export function normalizeRecipe(r = {}, keep = {}) {
     source: String(r.source || "").trim(),
     favorite: keep.favorite ?? !!r.favorite,
     rating: keep.rating ?? (num(r.rating) || 0),
-    extras: keep.extras ?? (Array.isArray(r.extras) ? r.extras : []),
+    extras: (Array.isArray(keep.extras ?? r.extras) ? (keep.extras ?? r.extras) : []).filter(x => x && typeof x === "object").map(x => ({ title: String(x.title || ""), content: String(x.content || ""), at: Number(x.at) || now })),
     createdAt: keep.createdAt || r.createdAt || now,
     updatedAt: now,
   };
