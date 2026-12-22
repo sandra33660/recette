@@ -1,30 +1,64 @@
-name: Publier Mes Recettes (GitHub Pages)
-
+name: Publier Mes Recettes (production uniquement)
 on:
   push:
-    branches: ["**"]
   workflow_dispatch:
-
+    inputs:
+      release_mode:
+        description: "Version à publier (current = v2 ; recovery = ancienne interface compatible)"
+        type: choice
+        options: [current, recovery]
+        default: current
+      confirmation:
+        description: "Pour recovery uniquement, saisir RECETTES-RECOVERY"
+        type: string
+        required: false
 permissions:
   contents: read
-  pages: write
-  id-token: write
-
-concurrency:
-  group: pages
-  cancel-in-progress: true
-
 jobs:
   deploy:
-    runs-on: ubuntu-latest
+    # Only the actual repository default branch can deploy.
+    # Recovery is an explicit manual operation; never selected by a push.
+    if: github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch && (github.event_name != 'workflow_dispatch' || inputs.release_mode != 'recovery' || inputs.confirmation == 'RECETTES-RECOVERY')
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages-production
+      cancel-in-progress: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm test
+      - run: node --check app.js && node --check sw.js
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install playwright==1.51.0
+      - run: python -m playwright install --with-deps chromium
+      - run: python test/smoke.py
+      - name: Checkout actual v1 production for migration preflight
+        uses: actions/checkout@v4
+        with:
+          ref: 963f50b17859b96b08584e93b5c365e8453d3cf5
+          path: .release-v1
+          persist-credentials: false
+      - name: Build current release and compatible recovery
+        run: |
+          python scripts/build-release.py --mode current --current-dir . --output "${{ runner.temp }}/recette-current"
+          python scripts/build-release.py --mode recovery --current-dir . --legacy-dir .release-v1 --output "${{ runner.temp }}/recette-recovery"
+      - name: Required same-origin migration preflight (no production access)
+        run: python test/migration.py --legacy-dir .release-v1 --current-dir "${{ runner.temp }}/recette-current" --recovery-dir "${{ runner.temp }}/recette-recovery"
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: .
+          path: ${{ runner.temp }}/recette-${{ github.event_name == 'workflow_dispatch' && inputs.release_mode || 'current' }}
       - id: deployment
         uses: actions/deploy-pages@v4

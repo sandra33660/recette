@@ -260,3 +260,19 @@ li.done { color: var(--muted); text-decoration: line-through; }
 .ingredients.big li { font-size: 1.15rem; }
 .cook-nav { display: flex; gap: 10px; padding: 12px 14px; }
 .cook-nav .btn { flex: 1; min-height: 56px; font-size: 1.05rem; }
+
+/* Menu, placard et courses regroupées : six onglets adaptés à l’écran mobile. */
+.tabbar a { min-width: 0; flex: 1 1 0; font-size: .73rem; text-align: center; }
+.tabbar a span:last-child { white-space: normal; line-height: 1.1; }
+.shopping-check { display: flex; flex: 1; align-items: center; text-align: left; gap: .75rem; background: transparent; padding: 0; border: 0; color: inherit; cursor: pointer; min-width: 0; }
+.shopping-check .sources { display: block; font-size: .8rem; }
+.meal-row { display: grid; grid-template-columns: minmax(0, 1fr) 5rem auto; align-items: end; gap: .55rem; margin-top: .6rem; }
+.meal-row .field { margin: 0; min-width: 0; }
+.meal-day h3 { text-transform: capitalize; }
+.meal-row select { width: 100%; }
+.meal-row .portions input { width: 100%; }
+.resume-cooking { border: 1px solid var(--accent); }
+.timer { border: 0; cursor: pointer; }
+.modal label { display: block; line-height: 1.45; }
+.modal input[type="checkbox"] { width: auto; margin: .4rem; }
+.tabbar { grid-template-columns: repeat(6, minmax(0, 1fr)); }
